@@ -1,6 +1,6 @@
 # GPU-Accelerated Real-Time Cloth Simulation (OpenGL Compute Shaders)
 
-Computer Graphics (BCS515A) mini project, Team 5: Mohamed Ali (1RF24CS106), Mikul Swamy (1RF24CS103).
+Computer Graphics (BCS515A) mini project, Team 5: Mikul Swamy (1RF24CS103), Mohamed Ali (1RF24CS106).
 
 A 3D cloth simulator in C++17 / OpenGL 4.3. The physics runs on the GPU in compute shaders:
 - Verlet integration
