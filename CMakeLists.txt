@@ -51,9 +51,10 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(clothsim PRIVATE dl pthread)
 endif()
 
-# Shaders are loaded at run time: copy them next to the executable on every build
-add_custom_target(copy_shaders ALL
+# Shaders are loaded at run time. The program looks next to the exe first, then in the
+# source folder (path baked in below), so it works from Visual Studio, CLion or the command line.
+target_compile_definitions(clothsim PRIVATE CLOTH_SHADER_DIR="${CMAKE_SOURCE_DIR}/shaders/")
+add_custom_command(TARGET clothsim POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           ${CMAKE_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:clothsim>/shaders
-  COMMENT "Copying shaders")
-add_dependencies(copy_shaders clothsim)
+  COMMENT "Copying shaders next to the executable")

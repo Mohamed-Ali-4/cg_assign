@@ -239,9 +239,17 @@ int main(int argc, char** argv) {
     std::printf("OpenGL %s | %s\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
     if (!app.gpuAvailable) std::printf("OpenGL 4.3 not available: GPU solver disabled, using CPU\n");
 
-    // find the shader folder (next to the exe, or in the current directory)
-    std::string dir = exeDir(argv[0]) + "/shaders/";
-    if (Shader::readFile(dir + "cloth.vert").empty()) dir = "shaders/";
+    // find the shader folder: next to the exe, current directory, or the source folder
+    std::string dir;
+    for (std::string d : {exeDir(argv[0]) + "/shaders/", std::string("shaders/"),
+#ifdef CLOTH_SHADER_DIR
+                          std::string(CLOTH_SHADER_DIR),
+#endif
+                          std::string("../shaders/"), std::string("../../shaders/")}) {
+        if (!Shader::readFile(d + "cloth.vert").empty()) { dir = d; break; }
+    }
+    if (dir.empty()) { std::fprintf(stderr, "Could not find the shaders folder\n"); return 1; }
+    std::printf("Shaders: %s\n", dir.c_str());
     Shader::setShaderDir(dir);
 
     if (!benchmarkPath.empty()) {
