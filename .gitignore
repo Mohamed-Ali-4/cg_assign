@@ -1,0 +1,12 @@
+build/
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.bbl
+*.blg
+*.synctex.gz
+screenshot_*.png
+__pycache__/

@@ -1,0 +1,55 @@
+#version 430 core
+// cloth_constraints.comp - Step 2: one Jacobi iteration over the 12 distance constraints
+// of every particle, followed by sphere and floor collision. Reads PosIn, writes PosOut
+// (ping-pong) so no two threads ever write the same particle - no atomics needed.
+// Mirrors ClothCPU::constrain in src/ClothCPU.cpp.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly  buffer PosIn  { vec4 posIn[];  };
+layout(std430, binding = 1) writeonly buffer PosOut { vec4 posOut[]; };
+
+uniform ivec2 uGrid;
+uniform vec2  uSpacing;     // rest distance along x and y
+uniform vec3  uStiffness;   // structural, shear, bend
+uniform float uRelax;
+uniform vec4  uSphere;
+uniform float uFloorY;
+uniform float uThickness;
+
+const ivec3 NB[12] = ivec3[12](
+    ivec3( 1, 0, 0), ivec3(-1, 0, 0), ivec3( 0, 1, 0), ivec3( 0,-1, 0),   // structural
+    ivec3( 1, 1, 1), ivec3(-1,-1, 1), ivec3( 1,-1, 1), ivec3(-1, 1, 1),   // shear
+    ivec3( 2, 0, 2), ivec3(-2, 0, 2), ivec3( 0, 2, 2), ivec3( 0,-2, 2));  // bend
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (id.x >= uGrid.x || id.y >= uGrid.y) return;
+    uint k = uint(id.y * uGrid.x + id.x);
+
+    vec4 x = posIn[k];
+    float wi = x.w;
+    if (wi == 0.0) { posOut[k] = x; return; }
+
+    vec3 delta = vec3(0.0);
+    for (int n = 0; n < 12; ++n) {
+        ivec2 q = id + NB[n].xy;
+        if (q.x < 0 || q.y < 0 || q.x >= uGrid.x || q.y >= uGrid.y) continue;
+        vec4 xj = posIn[q.y * uGrid.x + q.x];
+        vec3 d = xj.xyz - x.xyz;
+        float len = length(d);
+        if (len < 1e-7) continue;
+        vec2 o = vec2(NB[n].xy) * uSpacing;
+        float rest = length(o);
+        float share = wi / (wi + xj.w);                        // 0.5, or 1 if neighbour pinned
+        delta += uStiffness[NB[n].z] * share * (len - rest) * (d / len);
+    }
+    vec3 next = x.xyz + uRelax * delta;
+
+    vec3 d = next - uSphere.xyz;
+    float len = length(d);
+    float r = uSphere.w + uThickness;
+    if (len < r && len > 1e-7) next = uSphere.xyz + d * (r / len);
+    if (next.y < uFloorY + uThickness) next.y = uFloorY + uThickness;
+
+    posOut[k] = vec4(next, wi);
+}

@@ -1,0 +1,22 @@
+# renderer=llvmpipe (LLVM 20.1.2, 256 bits)
+# cpu_threads=4
+# diff_1_frame_m=5.58061e-07
+# diff_120_frames_m=0.133908
+# strain_cpu_pct=1.4671
+# strain_gpu_pct=1.4103
+solver,n,particles,ms_per_frame,sim_fps
+CPU 1 thread,32,1024,2.5861,386.68
+CPU x4 threads,32,1024,3.3942,294.62
+GPU compute,32,1024,3.7985,263.26
+CPU 1 thread,64,4096,10.7691,92.86
+CPU x4 threads,64,4096,7.7695,128.71
+GPU compute,64,4096,4.3481,229.98
+CPU 1 thread,128,16384,43.4454,23.02
+CPU x4 threads,128,16384,25.3283,39.48
+GPU compute,128,16384,8.9521,111.71
+CPU 1 thread,256,65536,177.6656,5.63
+CPU x4 threads,256,65536,91.0722,10.98
+GPU compute,256,65536,36.5005,27.40
+CPU 1 thread,512,262144,737.3826,1.36
+CPU x4 threads,512,262144,329.5286,3.03
+GPU compute,512,262144,120.1248,8.32

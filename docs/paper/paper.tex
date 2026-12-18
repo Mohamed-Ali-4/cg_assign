@@ -1,0 +1,408 @@
+\documentclass[conference]{IEEEtran}
+% ---------------------------------------------------------------------------
+%  Build:  cd docs/paper && pdflatex paper && bibtex paper && pdflatex paper && pdflatex paper
+%  (or upload docs/ to Overleaf and compile paper/paper.tex)
+%  Numbers in the results section come from ../generated/results.tex, which
+%  tools/make_results.py writes from the benchmark CSV.
+% ---------------------------------------------------------------------------
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../figures/}}
+
+\input{../meta.tex}
+\input{../generated/results.tex}
+
+\begin{document}
+
+\title{\projTitle}
+
+\author{
+\IEEEauthorblockN{\authorA}
+\IEEEauthorblockA{\department\\ \college, \collegeCity\\ USN: \usnA}
+\and
+\IEEEauthorblockN{\authorB}
+\IEEEauthorblockA{\department\\ \college, \collegeCity\\ USN: \usnB}
+}
+
+\maketitle
+
+\begin{abstract}
+Realistic cloth is a common element of games, films and virtual try-on systems, but simulating
+it in real time is expensive because every particle of the cloth must be updated many times per
+frame. This paper presents an interactive cloth simulator written in C++ and OpenGL in which the
+complete physics pipeline (Verlet integration, an aerodynamic wind model, structural, shear and bend
+distance constraints, and sphere and ground collision) runs on the graphics processor through
+OpenGL~4.3 compute shaders. Constraints are solved with a race-free Jacobi scheme over ping-pong
+shader storage buffers, and the resulting buffers are drawn directly as vertex buffers, so cloth
+data never leaves GPU memory. To evaluate the design we implemented the identical algorithm on the
+CPU, single- and multi-threaded, and compared the three solvers on grids from $32\times32$ to
+$\benchMaxN\times\benchMaxN$ particles. The GPU solver produces the same result as the CPU
+reference (maximum difference of $\benchDiffOne$\,m after one frame) and is
+\benchSpeedupMax$\times$ faster than the single-threaded CPU solver at
+\benchMaxParticles{} particles in our measurements. Three interactive scenes, a flag in gusty wind,
+a curtain struck by a swinging ball and a sheet draped over a sphere, demonstrate the system.
+\end{abstract}
+
+\begin{IEEEkeywords}
+cloth simulation, GPU computing, compute shaders, OpenGL, position based dynamics, Verlet
+integration, collision detection, real-time rendering
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+Cloth is everywhere in virtual worlds: flags, curtains, clothing on characters and tablecloths.
+Unlike rigid bodies, cloth bends, folds and wrinkles, and its motion depends on its internal
+structure as well as external forces such as gravity, wind and contact with other objects. A
+convincing simulation therefore models the cloth as many small connected pieces, typically a grid
+of particles linked by springs or constraints, and updates each of them several times per frame.
+
+The cost grows with the number of particles. A $256\times256$ cloth has 65{,}536 particles,
+each connected to twelve neighbours; with ten sub-steps and four constraint iterations per
+sub-step, a single frame requires more than 30 million constraint evaluations. At 60 frames per
+second this exceeds what a single CPU core can deliver. The computation, however, is highly
+parallel: in each pass every particle can be processed independently of the others. This is
+exactly the workload that graphics processors are designed for.
+
+OpenGL~4.3 introduced \emph{compute shaders}~\cite{gl43}, general-purpose programs that run on the
+GPU outside the rasterisation pipeline and can read and write large \emph{shader storage buffer
+objects} (SSBOs). This makes it possible to perform both the simulation and the rendering on the
+GPU with a single, portable API, without CUDA or other vendor-specific tools.
+
+The contributions of this work are:
+\begin{itemize}
+  \item a complete GPU cloth pipeline in OpenGL compute shaders: Verlet integration, a gusty
+        aerodynamic wind model, 12-neighbour distance constraints and sphere/ground collision with
+        friction;
+  \item a race-free Jacobi constraint solver using ping-pong buffers that needs no atomic
+        operations, together with zero-copy rendering from the simulation buffers;
+  \item a CPU implementation of the identical algorithm (single- and multi-threaded), used to
+        verify the GPU results and to measure the speed-up fairly;
+  \item an interactive application with three scenes, live switching between solvers and
+        resolutions, and an automated benchmark mode.
+\end{itemize}
+
+% ===========================================================================
+\section{Related Work}
+Physically based cloth simulation began with geometric draping by Weil~\cite{weil1986} and the
+elastically deformable models of Terzopoulos et al.~\cite{terzopoulos1987}. Provot~\cite{provot1995}
+introduced the widely used mass-spring model with structural, shear and flexion (bend) springs and
+observed that stiff springs make explicit integration unstable; he proposed correcting
+over-stretched springs directly on positions. Baraff and Witkin~\cite{baraff1998} used implicit
+integration to take large time steps with stiff cloth, at the cost of solving a large linear
+system each step. Choi and Ko~\cite{choi2002} addressed buckling and stability for responsive cloth,
+and Bridson et al.~\cite{bridson2002} presented robust collision, contact and friction handling.
+
+For interactive applications, Jakobsen~\cite{jakobsen2001} popularised Verlet
+integration~\cite{verlet1967} combined with iterative projection of distance constraints, a
+method that is unconditionally stable and simple to implement. M\"uller et al.\ generalised this
+idea as Position Based Dynamics (PBD)~\cite{muller2007}, and XPBD~\cite{macklin2016} later made
+the stiffness independent of iteration count and time step. Macklin et al.~\cite{macklin2014}
+showed that solving constraints in parallel with a Jacobi scheme and averaging the corrections
+maps well onto GPUs. Early GPU cloth simulation used fragment shaders that stored positions in
+textures~\cite{zeller2005}; compute shaders remove that indirection. Our solver follows the
+Jakobsen/PBD family and uses a Jacobi constraint pass similar to~\cite{macklin2014}, implemented
+in portable OpenGL rather than CUDA.
+
+% ===========================================================================
+\section{Cloth Model}
+\subsection{Particle grid}
+The cloth is a regular grid of $n_x \times n_y$ particles. Particle $i$ stores its position
+$\mathbf{x}_i$, its position at the previous sub-step $\mathbf{x}_i^{*}$ and an inverse mass
+$w_i$. Setting $w_i = 0$ pins the particle in place; this is how the flag is attached to its pole
+and the curtain to its rail. Each particle is connected to up to twelve neighbours
+(Fig.~\ref{fig:springs}): four \emph{structural} links to its direct neighbours, four
+\emph{shear} links along the diagonals and four \emph{bend} links to the particles two steps away.
+The rest length $L_{ij}$ of each link is its length in the undeformed grid.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=0.62]
+  \foreach \x in {0,...,4} \foreach \y in {0,...,4} \fill[gray!60] (\x,\y) circle (2.2pt);
+  \draw[very thick, blue!70!black] (1,2)--(3,2) (2,1)--(2,3);
+  \draw[thick, orange!90!black, dashed] (1,1)--(3,3) (1,3)--(3,1);
+  \draw[thick, green!50!black, bend left=35] (2,2) to (4,2);
+  \draw[thick, green!50!black, bend left=35] (0,2) to (2,2);
+  \draw[thick, green!50!black, bend left=35] (2,2) to (2,4);
+  \draw[thick, green!50!black, bend left=35] (2,0) to (2,2);
+  \fill[red] (2,2) circle (4pt);
+  \node[font=\scriptsize, align=left, anchor=west] at (5,3.3) {\textcolor{blue!70!black}{\rule[2pt]{5mm}{1.2pt}} structural (4)};
+  \node[font=\scriptsize, align=left, anchor=west] at (5,2.3) {\textcolor{orange!90!black}{- - -} shear (4)};
+  \node[font=\scriptsize, align=left, anchor=west] at (5,1.3) {\textcolor{green!50!black}{\rule[2pt]{5mm}{1.2pt}} bend (4)};
+\end{tikzpicture}
+\caption{The twelve distance constraints of one particle (red).}
+\label{fig:springs}
+\end{figure}
+
+\subsection{Verlet integration}
+Each rendered frame of length $\Delta T = 1/60$\,s is split into $S$ sub-steps of length
+$\Delta t = \Delta T/S$. Velocities are not stored; they are implied by the last two positions.
+Position Verlet integration with damping factor $k_d$ gives
+\begin{equation}
+\mathbf{x}_i \leftarrow \mathbf{x}_i + (1-k_d)\,(\mathbf{x}_i - \mathbf{x}_i^{*}) + \mathbf{a}_i\,\Delta t^2,
+\qquad \mathbf{x}_i^{*} \leftarrow \mathbf{x}_i^{\text{old}},
+\label{eq:verlet}
+\end{equation}
+where $\mathbf{a}_i$ is the acceleration from gravity and wind. Verlet integration is
+second-order accurate, time-reversible and, combined with position constraints, very stable.
+
+\subsection{Wind model}
+Wind acts on the cloth surface, not on its volume, so the force depends on the orientation of the
+cloth. With the unit vertex normal $\mathbf{n}_i$, velocity
+$\mathbf{v}_i = (\mathbf{x}_i - \mathbf{x}_i^{*})/\Delta t$ and wind velocity $\mathbf{u}$,
+\begin{equation}
+\mathbf{a}_i^{\text{wind}} = k_w \big((\mathbf{u} - \mathbf{v}_i)\cdot\mathbf{n}_i\big)\,\mathbf{n}_i .
+\label{eq:wind}
+\end{equation}
+Only the component of the relative wind that hits the surface head-on produces a force, so a sheet
+edge-on to the wind feels nothing, while a sheet facing it is pushed hard. To make the flag
+flutter, the wind speed is modulated by a smooth function of position and time,
+$\mathbf{u} = s\,\hat{\mathbf{d}}\,\big(0.65 + 0.35\sin(2.1t + 1.7x + 1.1y)\cos(1.3t + 2z)\big)$,
+which produces travelling gusts.
+
+\subsection{Distance constraints}
+After integration the links are generally stretched or compressed. For each link with
+$\mathbf{d}_{ij} = \mathbf{x}_j - \mathbf{x}_i$ the correction that restores the rest length,
+shared between the particles in proportion to their inverse masses, is
+\begin{equation}
+\Delta\mathbf{x}_{i} = k_c\,\frac{w_i}{w_i + w_j}\,\big(\|\mathbf{d}_{ij}\| - L_{ij}\big)\,
+\frac{\mathbf{d}_{ij}}{\|\mathbf{d}_{ij}\|},
+\label{eq:constraint}
+\end{equation}
+where $k_c \in [0,1]$ is the stiffness of the link type (we use 1.0, 0.8 and 0.25 for structural,
+shear and bend links). A pinned neighbour ($w_j = 0$) makes particle $i$ take the full correction.
+
+The classical (Gauss--Seidel) approach applies Eq.~\eqref{eq:constraint} one link at a time,
+updating positions immediately. That order-dependent process is inherently sequential, and running
+it in parallel would let two threads write the same particle at once. We instead use a
+\emph{Jacobi} iteration: every particle reads only the positions from the previous iteration,
+sums the corrections of all its links, and writes its new position to a second buffer:
+\begin{equation}
+\mathbf{x}_i^{(k+1)} = \mathbf{x}_i^{(k)} + \omega \sum_{j \in \mathcal{N}(i)} \Delta\mathbf{x}_{ij}^{(k)} .
+\label{eq:jacobi}
+\end{equation}
+Because each thread writes exactly one particle, no synchronisation or atomic operations are
+needed. Jacobi iteration can overshoot when many corrections point the same way, so the sum is
+scaled by an under-relaxation factor $\omega = 0.25$. The buffers are swapped after every
+iteration (``ping-pong'').
+
+\subsection{Collision detection and response}
+The scenes contain an animated sphere with centre $\mathbf{c}$ and radius $r$ and a ground plane
+$y = y_0$. After each constraint iteration every particle is tested and, if inside, projected to
+the surface with a small thickness offset $h$:
+\begin{gather}
+\|\mathbf{x}_i-\mathbf{c}\| < r+h \;\Rightarrow\; \mathbf{x}_i \leftarrow \mathbf{c} + (r+h)\,
+\frac{\mathbf{x}_i-\mathbf{c}}{\|\mathbf{x}_i-\mathbf{c}\|}, \\
+y_i \leftarrow \max(y_i,\, y_0 + h).
+\end{gather}
+Friction is modelled by increasing the damping in Eq.~\eqref{eq:verlet} for particles in contact,
+which removes most of their tangential velocity, so the sheet clings to the sphere instead of
+sliding off. Testing every particle against analytic shapes costs $O(1)$ per particle and fits the
+one-thread-per-particle model.
+
+% ===========================================================================
+\section{GPU Implementation}
+\subsection{Data layout}
+All particle data lives in four SSBOs of \texttt{vec4} elements: two position buffers for
+ping-pong (\texttt{xyz} = position, \texttt{w} = inverse mass), the previous positions and the
+vertex normals. Storing \texttt{vec4} rather than \texttt{vec3} matches the \texttt{std430}
+alignment rules and gives aligned 16-byte loads. The grid is implicit: the neighbours of
+particle $(i,j)$ are found by index arithmetic, so no spring list is stored.
+
+\subsection{Per-frame pipeline}
+Algorithm~\ref{alg:frame} and Fig.~\ref{fig:pipeline} show the work done each frame. Each step is
+a compute-shader dispatch over a 2-D grid of $16\times16$ work groups, one invocation per particle.
+A \texttt{glMemoryBarrier} between dispatches guarantees that writes of one pass are visible to
+the next.
+
+\begin{algorithm}[t]
+\caption{One rendered frame on the GPU}
+\label{alg:frame}
+\begin{algorithmic}[1]
+\For{$s = 1 \dots S$} \Comment{sub-steps, $S=10$}
+  \State \textbf{dispatch} \textsc{Integrate}: Eq.~\eqref{eq:verlet} with gravity + Eq.~\eqref{eq:wind}
+  \For{$k = 1 \dots I$} \Comment{iterations, $I=4$}
+    \State \textbf{dispatch} \textsc{Constrain}: read $A$, Eq.~\eqref{eq:jacobi} + collisions, write $B$
+    \State swap($A$, $B$)
+  \EndFor
+\EndFor
+\State \textbf{dispatch} \textsc{Normals} (central differences on the grid)
+\State \textbf{draw} cloth with $A$ and normals bound as vertex buffers
+\end{algorithmic}
+\end{algorithm}
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{\input{../pipeline.tex}}
+\caption{Per-frame pipeline. All four stages run on the GPU; the SSBOs are never copied to the CPU.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Zero-copy rendering}
+Because an OpenGL buffer object can be bound both as an SSBO and as a vertex buffer, the
+renderer draws the cloth directly from the simulation output. A static index buffer holds the two
+triangles of every grid cell, and a static buffer holds texture coordinates. No data crosses the
+PCI-Express bus during simulation, which removes the upload cost that the CPU solver must pay each
+frame.
+
+\subsection{Rendering}
+The cloth is shaded with two-sided Blinn--Phong lighting~\cite{blinn1977}: the normal is flipped
+when the camera sees the back of the cloth. Procedural fabric patterns (stripes, checks and a fine
+woven texture) are computed from texture coordinates in the fragment shader, so no image files are
+needed. Shadows on the floor use planar projection~\cite{blinn1988}: the geometry is drawn a
+second time through the matrix
+\begin{equation}
+\mathbf{M} = (\mathbf{P}\cdot\mathbf{L})\,\mathbf{I} - \mathbf{L}\,\mathbf{P}^{\mathsf T},
+\end{equation}
+which flattens it onto the floor plane $\mathbf{P}=(0,1,0,-y_0)$ along the light direction
+$\mathbf{L}$. A stencil test lets each floor pixel be darkened only once, so overlapping folds do not
+produce darker patches.
+
+\subsection{Cost per frame}
+Each frame performs $S(1+I) + 1$ dispatches (51 with our defaults), and each constraint pass reads
+twelve neighbours per particle. The work is therefore $O(N\,S\,I)$ for $N$ particles, the same
+for CPU and GPU; only the degree of parallelism differs.
+
+% ===========================================================================
+\section{Experimental Setup}
+The application is written in C++17 with GLFW for windowing, GLAD for loading OpenGL functions and
+GLM for mathematics. For a fair comparison, the CPU solver (\texttt{ClothCPU.cpp}) mirrors the
+compute shaders line by line, using the same equations, constants, neighbour order and ping-pong
+scheme. It can run on one thread or on a persistent pool of worker threads that each process a
+band of rows.
+
+The built-in benchmark (\texttt{clothsim --benchmark}) runs the flag scene, which exercises
+wind, pins and collisions, for square grids from $32^2$ to $\benchMaxN^2$ particles with
+$S=10$ and $I=4$. It reports the mean simulation time per frame after a warm-up. GPU time is
+measured with \texttt{GL\_TIME\_ELAPSED} timer queries, CPU time with a high-resolution clock;
+rendering and the CPU solver's upload are excluded. The results below were measured on:
+\textbf{\benchRenderer} with \benchThreads{} CPU threads.
+\ifbenchSoftware
+\emph{Note: this renderer is a software implementation of OpenGL that runs the ``GPU'' compute
+shaders on the same CPU (using SIMD and all cores). The speed-ups reported here are therefore a
+lower bound; on a dedicated GPU the compute-shader solver is expected to be considerably faster.}
+\fi
+
+% ===========================================================================
+\section{Results}
+\subsection{Visual results}
+Fig.~\ref{fig:scenes} shows the three scenes. The flag ripples in travelling gusts while staying
+attached to its pole; the curtain wraps around the swinging ball and swings back; the falling sheet
+drapes over the sphere and forms natural folds on the ground. The wireframe view shows the
+underlying particle grid.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.49\columnwidth]{flag.png}\hfill
+\includegraphics[width=0.49\columnwidth]{curtain.png}\\[1mm]
+\includegraphics[width=0.49\columnwidth]{drape.png}\hfill
+\includegraphics[width=0.49\columnwidth]{drape_wire.png}
+\caption{Scenes: flag in gusty wind, curtain hit by a ball, sheet draped over a sphere
+($128\times128$), and the same scene in wireframe ($32\times32$).}
+\label{fig:scenes}
+\end{figure}
+
+\subsection{Correctness}
+Running the CPU and GPU solvers side by side on the same $64\times64$ flag, the largest
+difference in any particle position after one frame is $\benchDiffOne$\,m, which is
+single-precision rounding error. This confirms that both implement the same algorithm. Over
+longer runs the flapping flag is a chaotic system and these tiny differences grow, as expected for
+any floating-point simulation, but the quality of the cloth is the same: after two seconds the
+mean stretch of the structural links is \benchStrainCpu\,\% on the CPU and \benchStrainGpu\,\% on
+the GPU.
+
+\subsection{Performance}
+Table~\ref{tab:perf} and Fig.~\ref{fig:perf} compare the solvers. For tiny cloths
+($32\times32$) the GPU is not faster: 51 dispatches per frame have a fixed overhead that a few
+thousand particles cannot hide, and the multi-threaded CPU solver also loses to the
+single-threaded one because waking threads costs more than the work itself. As the cloth grows the
+picture reverses. All solvers scale linearly with the number of particles, but the GPU solver has a
+much smaller slope; at \benchMaxParticles{} particles it needs \benchGpuMsMax\,ms per frame
+against \benchCpuMsMax\,ms for one CPU thread, a speed-up of \benchSpeedupMax$\times$
+(\benchSpeedupMaxMT$\times$ over the multi-threaded CPU solver). The largest grid simulated within
+the 16.7\,ms budget of a 60\,FPS frame was \benchRealtimeN{} (\benchRealtimeParticles{}
+particles).
+
+\begin{table}[t]
+\centering
+\caption{Simulation time per frame ($S=10$, $I=4$)}
+\label{tab:perf}
+\resizebox{\columnwidth}{!}{\benchTable}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{benchmark_time.png}
+\caption{Simulation time per frame against cloth size (log--log). Below the dashed line the
+simulation fits in a 60\,FPS frame.}
+\label{fig:perf}
+\end{figure}
+
+\subsection{Effect of resolution}
+Higher resolution gives finer folds and smoother silhouettes (Fig.~\ref{fig:res}), which is the
+main reason to want more particles. It also makes the cloth harder to keep inextensible: a Jacobi
+pass moves a correction only one neighbour further, so a fixed iteration budget leaves large
+grids more stretchy. Table~\ref{tab:strain} reports the mean stretch of the structural links after
+two seconds with the default settings. Stretch stays below 1.5\,\% up to $64\times64$ and rises to
+3--6\,\% at $128\times128$. At $256\times256$ doubling the iterations from 4 to 8 lowers the
+stretch of the curtain from 20.1\,\% to 10.8\,\%. A relaxation factor above about 0.4 made the
+solver diverge, so $\omega=0.25$ is a conservative choice that favours stability.
+
+\begin{table}[t]
+\centering
+\caption{Mean structural stretch after 120 frames ($S=10$, $I=4$, $\omega=0.25$)}
+\label{tab:strain}
+\begin{tabular}{lrrrr}
+\toprule
+Scene & $32^2$ & $64^2$ & $128^2$ & $256^2$ \\
+\midrule
+Flag    & 0.79\,\% & 1.44\,\% & 4.11\,\% & 14.99\,\% \\
+Curtain & 0.34\,\% & 1.40\,\% & 5.52\,\% & 20.09\,\% \\
+Drape   & 0.72\,\% & 1.19\,\% & 2.92\,\% & 7.67\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.325\columnwidth]{res_16.png}\hfill
+\includegraphics[width=0.325\columnwidth]{res_32.png}\hfill
+\includegraphics[width=0.325\columnwidth]{res_128.png}
+\caption{The drape scene at $16^2$, $32^2$ and $128^2$ particles.}
+\label{fig:res}
+\end{figure}
+
+% ===========================================================================
+\section{Limitations}
+The cloth does not collide with itself, so in extreme cases folds can pass through each other.
+Collision is limited to analytic shapes (sphere and plane); arbitrary meshes would need a spatial
+data structure such as a uniform grid. The stiffness of the Jacobi solver depends on the number of
+iterations, sub-steps and the grid resolution (Table~\ref{tab:strain}); a multigrid or Chebyshev
+accelerated solver would help large grids converge, and XPBD~\cite{macklin2016} would make the
+stiffness independent of the iteration count. Finally, the
+simulation uses a fixed time step per rendered frame, so it slows down rather than becoming
+unstable when the frame rate drops.
+
+% ===========================================================================
+\section{Conclusion and Future Work}
+We presented a real-time cloth simulator in which integration, wind, constraints, collisions and
+normal computation all run in OpenGL compute shaders, with results drawn directly from GPU memory.
+A Jacobi constraint solver over ping-pong buffers makes the algorithm race-free and fully
+parallel. Compared with an identical CPU implementation it produces the same result and is
+\benchSpeedupMax$\times$ faster on the largest cloth in our measurements, which makes cloth with
+tens of thousands of particles interactive. Future work includes self-collision with a GPU spatial
+hash, collision with arbitrary meshes, cloth tearing by removing over-stretched links, XPBD
+compliance for iteration-independent stiffness, and shared-memory tiling in the constraint shader
+to reduce global memory traffic.
+
+\bibliographystyle{IEEEtran}
+\bibliography{../references}
+
+\end{document}

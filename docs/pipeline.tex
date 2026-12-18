@@ -1,0 +1,22 @@
+% pipeline.tex - per-frame GPU pipeline diagram (TikZ). \input in paper and report.
+\begin{tikzpicture}[
+  node distance=4mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum width=30mm, minimum height=7mm, fill=#1},
+  box/.default=white,
+  buf/.style={draw, align=center, font=\scriptsize, minimum width=17mm, minimum height=5mm, fill=gray!12},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+  \node[box=orange!15] (int) {Integrate (Verlet)\\\scriptsize gravity, wind, damping};
+  \node[box=orange!15, below=of int] (con) {Constraints (Jacobi)\\\scriptsize 12 springs + collisions};
+  \node[box=blue!10, below=8mm of con] (nrm) {Normals};
+  \node[box=green!12, below=of nrm] (ren) {Render\\\scriptsize Blinn-Phong + planar shadows};
+  \draw[arr] (int) -- (con);
+  \draw[arr] ([yshift=-1.5mm]con.east) -- ++(4mm,0) |- node[pos=0.25, right, font=\scriptsize, align=left] {$\times I$\\A$\leftrightarrow$B} ([yshift=1.5mm]con.east);
+  \draw[arr] (con.west) -- ++(-6mm,0) |- node[pos=0.25, left, font=\scriptsize] {$\times S$} (int.west);
+  \draw[arr] (con) -- (nrm);
+  \draw[arr] (nrm) -- (ren);
+  \node[buf, right=16mm of int] (b0) {pos A / B};
+  \node[buf, below=2mm of b0] (b1) {prev};
+  \node[buf, below=2mm of b1] (b2) {normal};
+  \node[font=\scriptsize, above=0mm of b0] {SSBOs (GPU memory)};
+  \draw[dashed, gray] (b2.south) -- ++(0,-10mm) node[below, font=\scriptsize, text=black, align=center] {bound directly as\\vertex buffers};
+\end{tikzpicture}
