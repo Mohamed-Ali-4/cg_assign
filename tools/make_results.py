@@ -122,7 +122,19 @@ def main():
         out.append(f"{n}$\\times${n} & {n * n:,}".replace(",", "{,}") + " & " + " & ".join(cells)
                    + f" & {ms[(base, n)] / ms[(gpu, n)]:.1f}$\\times$ \\\\\n")
     out.append("\\hline\n\\end{tabular}}\n")
-    path = os.path.join(ROOT, "docs", "generated", "results.tex")
+
+    # Same table with a full grid, matching the department report template
+    grid_cols = "|c|c|" + "c|" * len(solvers) + "c|"
+    out.append("\\newcommand{\\benchTableGrid}{%\n\\begin{tabular}{" + grid_cols + "}\n\\hline\n")
+    out.append("\\textbf{Grid} & \\textbf{Particles} & "
+               + " & ".join("\\textbf{%s (ms)}" % tex_escape(s) for s in solvers)
+               + " & \\textbf{GPU speed-up} \\\\\n\\hline\n")
+    for n in sizes:
+        cells = [f"{ms[(s, n)]:.2f}" for s in solvers]
+        out.append(f"{n}$\\times${n} & {n * n:,}".replace(",", "{,}") + " & " + " & ".join(cells)
+                   + f" & {ms[(base, n)] / ms[(gpu, n)]:.1f}$\\times$ \\\\\n\\hline\n")
+    out.append("\\end{tabular}}\n")
+    path =os.path.join(ROOT, "docs", "generated", "results.tex")
     with open(path, "w") as f:
         f.write("".join(out))
     print("wrote", path, "and figures in docs/figures/")
