@@ -1,0 +1,36 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{mathptmx}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\begin{document}
+\begin{tikzpicture}[node distance=5mm and 6mm,
+  m/.style={draw=#1!70!black, rounded corners=3pt, align=center, text width=33mm, font=\footnotesize, fill=#1!8, line width=0.8pt},
+  hd/.style={font=\footnotesize\bfseries, text=#1!70!black},
+  arr/.style={-{Stealth[length=2mm]}, thick, gray}]
+  % column 1: set-up
+  \node[hd=orange] (h1) {SCENE SET-UP (on reset)};
+  \node[m=orange, below=2mm of h1] (scene) {\textbf{Scene}\\flag / curtain / drape\\$n\times n$ grid, pins};
+  \node[m=orange, below=of scene] (params) {\textbf{SimParams}\\sub-steps, iterations,\\stiffness, wind, sphere};
+  \node[m=orange, below=of params] (glfw) {\textbf{GLFW input}\\keys, mouse, resize};
+  % column 2: per frame
+  \node[hd=blue, right=26mm of h1] (h2) {EVERY FRAME};
+  \node[m=blue, below=2mm of h2] (main) {\textbf{main loop}\\update sphere, step,\\draw, swap buffers};
+  \node[m=blue, below=of main] (solver) {\textbf{ClothSolver}\\GPU: 3 compute shaders\\CPU: same code, $N$ threads};
+  \node[m=blue, below=of solver] (ren) {\textbf{Renderer}\\floor, planar shadows,\\cloth, sphere, props};
+  % column 3: measurement
+  \node[hd=green, right=26mm of h2] (h3) {MEASUREMENT};
+  \node[m=green, below=2mm of h3] (title) {\textbf{Live statistics}\\sim time (timer queries),\\FPS, particle count};
+  \node[m=green, below=of title] (bench) {\textbf{Benchmark}\\3 solvers $\times$ 5 sizes\\$\rightarrow$ CSV};
+  \node[m=green, below=of bench] (check) {\textbf{Accuracy check}\\CPU vs GPU positions,\\mean stretch};
+  \draw[arr] (scene) -- (params);
+  \draw[arr] (params.east) -- (solver.west);
+  \draw[arr] (glfw.east) -- ++(3mm,0) |- (main.west);
+  \draw[arr] (main) -- (solver);
+  \draw[arr] (solver) -- (ren);
+  \draw[arr] (solver.east) -- (bench.west);
+  \draw[arr] (bench) -- (check);
+  \draw[arr] (main.east) -- (title.west);
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,21 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{mathptmx}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\begin{document}
+\begin{tikzpicture}[scale=0.8]
+  \foreach \x in {0,...,4} \foreach \y in {0,...,4} \fill[gray!60] (\x,\y) circle (2.2pt);
+  \draw[very thick, blue!70!black] (1,2)--(3,2) (2,1)--(2,3);
+  \draw[thick, orange!90!black, dashed] (1,1)--(3,3) (1,3)--(3,1);
+  \draw[thick, green!50!black, bend left=35] (2,2) to (4,2);
+  \draw[thick, green!50!black, bend left=35] (0,2) to (2,2);
+  \draw[thick, green!50!black, bend left=35] (2,2) to (2,4);
+  \draw[thick, green!50!black, bend left=35] (2,0) to (2,2);
+  \fill[red] (2,2) circle (4pt);
+  \node[font=\small, anchor=west] at (5,3.2) {\textcolor{blue!70!black}{\rule[2pt]{6mm}{1.2pt}} structural (4): resist stretching};
+  \node[font=\small, anchor=west] at (5,2.2) {\textcolor{orange!90!black}{- - -} shear (4): resist skewing};
+  \node[font=\small, anchor=west] at (5,1.2) {\textcolor{green!50!black}{\rule[2pt]{6mm}{1.2pt}} bend (4): resist folding};
+\end{tikzpicture}
+\end{document}
